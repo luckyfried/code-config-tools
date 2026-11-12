@@ -302,9 +302,18 @@ over-engineered. Accept the concern, reject the fix, substitute the simpler root
 **Accepted findings must terminate somewhere real**: fix immediately. Never summarize findings and move
 on.
 
-**Write the RESULT to disk the moment it returns**, next to its prompt as
-`agent-work/<slug>/review-NN-result.md`, and re-stamp the reviewed files (same
-size+mtime command as Step 3) at the top of it. Until you do, the findings exist only in a
+**Save the RESULT to disk the moment it returns, by copying it, never by retyping it.** Every clink
+result names an `answer_file` holding codex's full answer, even when the result itself carried only
+its `<SUMMARY>`. In one shell command, write the re-stamp of the reviewed files (same size+mtime
+command as Step 3) and then that file to `agent-work/<slug>/review-NN-result.md`, next to its prompt:
+
+```bash
+{ for f in /abs/path/a.py /abs/path/b.py; do
+    printf '%s — %s bytes, mtime %s\n' "$f" "$(stat -c%s "$f")" "$(date -Iseconds -r "$f")"
+  done; echo; cat "<answer_file>"; } > agent-work/<slug>/review-NN-result.md
+```
+
+Until you do, the findings exist only in a
 conversation that will be compacted, and nobody — including you, later — can re-check a finding
 against the tree it was made about. A prompt on disk with no result on disk is half an artifact.
 
