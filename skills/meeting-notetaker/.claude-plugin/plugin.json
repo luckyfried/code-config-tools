@@ -1,0 +1,6 @@
+{
+  "name": "meeting-notetaker",
+  "version": "0.1.0",
+  "description": "A side panel for the meeting-notetaker skill: live notes, live transcript, microphone levels, and an End meeting button.",
+  "types": "./types/index.d.ts"
+}
