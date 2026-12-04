@@ -12,16 +12,22 @@
  *                                     explicit deferral phrase, or a last
  *                                     line that promises work not done).
  *
- * A block is `{"decision":"block","reason":"..."}` on stdout with exit 0;
- * an allow prints nothing. After three blocks since the person last spoke the
- * hook allows the stop, so a wedged agent can still return to the person.
- * Every error allows the stop.
+ * A block is one JSON object on stdout with exit 0; an allow prints nothing.
+ * On Claude Code 2.1.163 or newer the object is
+ * `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"..."}}`,
+ * which keeps the turn going and is shown as "Stop hook says: ...". On every
+ * other host and version it is `{"decision":"block","reason":"..."}`. After
+ * three blocks since the person last spoke the hook allows the stop, so a
+ * wedged agent can still return to the person. Every error allows the stop.
  */
 
 const fs = require('fs');
 const path = require('path');
 
 const MAX_BLOCKS_SINCE_PERSON_SPOKE = 3;
+
+// The first Claude Code version whose Stop hooks read `additionalContext`.
+const CONTEXT_FORM_SINCE = [2, 1, 163];
 
 const STATUS_PATTERN = /^[ \t]*STATUS:[ \t]*([A-Z_]+)\b/m;
 
@@ -63,10 +69,16 @@ function textOf(content) {
   return '';
 }
 
-/** The text of the last assistant message that carries text. */
-function lastAssistantText(transcriptPath) {
+/**
+ * What the hook reads from the transcript: `text`, the text of the last
+ * assistant message that carries text, and `version`, the app version the
+ * newest entry that names one was written by (Claude Code writes it on its
+ * entries), or null.
+ */
+function readTranscript(transcriptPath) {
   const lines = fs.readFileSync(transcriptPath, 'utf8').split('\n');
-  let lastText = '';
+  let text = '';
+  let version = null;
   for (const line of lines) {
     if (!line.trim()) continue;
     let entry;
@@ -75,14 +87,26 @@ function lastAssistantText(transcriptPath) {
     } catch {
       continue;
     }
+    if (typeof entry.version === 'string') version = entry.version;
     const role = entry.message?.role ?? entry.role ?? entry.type;
     const content = entry.message?.content ?? entry.content;
     if (role === 'assistant') {
-      const text = textOf(content);
-      if (text) lastText = text;
+      const entryText = textOf(content);
+      if (entryText) text = entryText;
     }
   }
-  return lastText;
+  return { text, version };
+}
+
+/** Whether `version` is a dotted version at or above `floor`. */
+function atLeast(version, floor) {
+  const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version || '');
+  if (!parts) return false;
+  for (let i = 0; i < floor.length; i += 1) {
+    const part = parseInt(parts[i + 1], 10);
+    if (part !== floor[i]) return part > floor[i];
+  }
+  return true;
 }
 
 function isNegated(text, index) {
@@ -172,14 +196,30 @@ function takeBlock(transcriptPath, sessionId, stopHookActive) {
   return true;
 }
 
+/**
+ * The object that keeps the turn going. The context form goes only to a
+ * Claude Code that reads it: the Stop input carries Claude Code's
+ * `background_tasks` and not Codex's `turn_id`, and the transcript names a
+ * version at or above `CONTEXT_FORM_SINCE`. Anything else gets the block,
+ * which every host and version accepts.
+ */
+function blockAnswer(input, version, reason) {
+  const claudeCode = 'background_tasks' in input && !('turn_id' in input);
+  if (claudeCode && atLeast(version, CONTEXT_FORM_SINCE)) {
+    return { hookSpecificOutput: { hookEventName: 'Stop', additionalContext: reason } };
+  }
+  return { decision: 'block', reason };
+}
+
 function main(raw) {
   const input = JSON.parse(raw);
   const transcriptPath = input.transcript_path;
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return;
-  const reason = blockReason(lastAssistantText(transcriptPath));
+  const { text, version } = readTranscript(transcriptPath);
+  const reason = blockReason(text);
   if (!reason) return;
   if (!takeBlock(transcriptPath, input.session_id, input.stop_hook_active === true)) return;
-  process.stdout.write(JSON.stringify({ decision: 'block', reason }));
+  process.stdout.write(JSON.stringify(blockAnswer(input, version, reason)));
 }
 
 let data = '';

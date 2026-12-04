@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Fixture test for no-defer-stop.cjs. Each case writes a scratch transcript,
- * runs the hook as Claude Code does (stdin JSON, stdout decision), and checks
- * whether it blocked. Run: node hooks/no-defer-stop/test.cjs
+ * runs the hook as a host does (stdin JSON, stdout JSON), and checks whether
+ * it blocked and in which form. Run: node hooks/no-defer-stop/test.cjs
  */
 
 const fs = require('fs');
@@ -35,18 +35,37 @@ function writeTranscript(name, entries) {
   return file;
 }
 
-function runHook(transcriptPath, sessionId, stopHookActive) {
+// The fields each host adds to a Stop hook's input.
+const CLAUDE_CODE_INPUT = { background_tasks: [], session_crons: [], permission_mode: 'default' };
+const CODEX_INPUT = { turn_id: 'turn-1', model: 'a-model', permission_mode: 'default' };
+
+/** The entries as the Claude Code of that version writes them: each names it. */
+function writtenBy(version, entries) {
+  return entries.map(entry => ({ ...entry, version }));
+}
+
+/**
+ * Runs the hook and reads its answer: `decision` is `allow` or `block`, and a
+ * block's `form` is `context` (hookSpecificOutput.additionalContext) or
+ * `decision` (decision and reason).
+ */
+function runHook(transcriptPath, sessionId, stopHookActive, hostInput = {}) {
   const input = JSON.stringify({
     session_id: sessionId,
     transcript_path: transcriptPath,
     stop_hook_active: stopHookActive,
     hook_event_name: 'Stop',
+    ...hostInput,
   });
   const result = spawnSync(process.execPath, [SCRIPT], { input, encoding: 'utf8' });
   if (result.status !== 0) return { error: `exit ${result.status}: ${result.stderr}` };
   if (!result.stdout.trim()) return { decision: 'allow' };
   const out = JSON.parse(result.stdout);
-  return { decision: out.decision, reason: out.reason };
+  const context = out.hookSpecificOutput;
+  if (context && context.hookEventName === 'Stop' && typeof context.additionalContext === 'string') {
+    return { decision: 'block', form: 'context', reason: context.additionalContext };
+  }
+  return { decision: out.decision, form: 'decision', reason: out.reason };
 }
 
 const failures = [];
@@ -100,6 +119,44 @@ single('let-me-know-blocks', 'The draft is ready.\nLet me know when you want the
   // A stop with stop_hook_active false starts the count again.
   expect(`${name}-stop-hook-inactive-resets`, runHook(transcript, name, false), 'block');
   expect(`${name}-after-reset-block-2`, runHook(transcript, name, true), 'block');
+}
+
+// The form of a block: context on a Claude Code that reads it, decision and
+// reason on an older Claude Code and anywhere else.
+{
+  const text = 'STATUS: IN_PROGRESS\nSCOPE: the fix';
+  const want = '[NO-DEFER HOOK] You reported STATUS: IN_PROGRESS.';
+  const cases = [
+    ['form-claude-code-context', CLAUDE_CODE_INPUT, '2.1.336', 'context'],
+    ['form-claude-code-first-version-context', CLAUDE_CODE_INPUT, '2.1.163', 'context'],
+    ['form-claude-code-next-major-context', CLAUDE_CODE_INPUT, '3.0.0', 'context'],
+    ['form-claude-code-last-old-version-decision', CLAUDE_CODE_INPUT, '2.1.162', 'decision'],
+    ['form-claude-code-older-minor-decision', CLAUDE_CODE_INPUT, '2.0.999', 'decision'],
+    ['form-claude-code-unreadable-version-decision', CLAUDE_CODE_INPUT, 'dev', 'decision'],
+    ['form-claude-code-no-version-decision', CLAUDE_CODE_INPUT, null, 'decision'],
+    ['form-codex-decision', CODEX_INPUT, null, 'decision'],
+    ['form-unknown-host-decision', {}, '2.1.336', 'decision'],
+    ['form-both-hosts-fields-decision', { ...CLAUDE_CODE_INPUT, ...CODEX_INPUT }, '2.1.336', 'decision'],
+  ];
+  for (const [name, hostInput, version, form] of cases) {
+    const entries = [userEntry(`u-${name}`, 'do the work'), assistantEntry(text)];
+    const transcript = writeTranscript(name, version === null ? entries : writtenBy(version, entries));
+    const got = runHook(transcript, `s-${name}`, false, hostInput);
+    const ok = got.decision === 'block' && got.form === form && String(got.reason).startsWith(want);
+    expect(name, ok ? { decision: 'block' } : { decision: `${got.error || got.decision}/${got.form}`, reason: got.reason }, 'block');
+  }
+}
+
+// The counter holds in the context form: three blocks, then the stop is allowed.
+{
+  const name = 'loop-guard-claude-code';
+  const transcript = writeTranscript(name, writtenBy('2.1.336', [userEntry('u-loop-cc', 'do the work'), assistantEntry('STATUS: IN_PROGRESS')]));
+  const first = runHook(transcript, name, false, CLAUDE_CODE_INPUT);
+  expect(`${name}-context-form`, first.form === 'context' ? { decision: 'block' } : { decision: `${first.decision}/${first.form}` }, 'block');
+  expect(`${name}-block-1`, runHook(transcript, name, false, CLAUDE_CODE_INPUT), 'block');
+  expect(`${name}-block-2`, runHook(transcript, name, true, CLAUDE_CODE_INPUT), 'block');
+  expect(`${name}-block-3`, runHook(transcript, name, true, CLAUDE_CODE_INPUT), 'block');
+  expect(`${name}-fourth-allows`, runHook(transcript, name, true, CLAUDE_CODE_INPUT), 'allow');
 }
 
 // Errors allow the stop.
