@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1b; --soft: #6b6b66; --line: #e4e4df;
+    --accent: #2f6f4f; --bar: #2f6f4f; --bar-off: #dcdcd6; --end: #b3261e; --end-ink: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151514; --card: #1e1e1c; --ink: #ecece8; --soft: #9a9a93; --line: #2e2e2b;
+      --accent: #7cc29b; --bar: #7cc29b; --bar-off: #34342f; --end: #e0605a; --end-ink: #151514;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom: 1px solid var(--line);
+           display: flex; align-items: center; gap: 16px; padding: 14px 24px; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; flex: 1; min-width: 0;
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #clock { color: var(--soft); font-variant-numeric: tabular-nums; }
+  #state { color: var(--soft); }
+  #end { border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer;
+         background: var(--end); color: var(--end-ink); }
+  #end:disabled { opacity: .45; cursor: default; }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; padding: 20px 24px;
+         max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; min-width: 0; }
+  section > h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--soft); margin: 0 0 12px; }
+  .inputs { display: grid; gap: 10px; margin-bottom: 20px; }
+  .input { display: grid; grid-template-columns: 52px auto 1fr; align-items: center; gap: 12px; }
+  .input b { font-weight: 600; }
+  .meter { display: flex; align-items: flex-end; gap: 3px; height: 22px; }
+  .meter i { display: block; width: 6px; border-radius: 2px; background: var(--bar-off); }
+  .meter i.on { background: var(--bar); }
+  .heard { color: var(--soft); font-size: 13px; }
+  #transcript { font-size: 14px; max-height: 60vh; overflow-y: auto; }
+  #transcript p { margin: 0 0 6px; }
+  #transcript time { color: var(--soft); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  #transcript .who { font-weight: 600; margin-right: 4px; }
+  #notes h1 { font-size: 22px; margin: 0 0 4px; }
+  #notes h2 { font-size: 16px; margin: 18px 0 6px; }
+  #notes h3 { font-size: 15px; margin: 12px 0 4px; }
+  #notes p { margin: 0 0 8px; }
+  #notes ul { margin: 0 0 8px; padding-left: 20px; }
+  #notes li.task { list-style: none; margin-left: -20px; }
+  #notes li.task::before { content: "☐ "; }
+  #notes li.task.done::before { content: "☑ "; }
+  .empty { color: var(--soft); }
+  #banner { display: none; margin: 20px 24px 0; padding: 12px 16px; border-radius: 10px;
+            border: 1px solid var(--line); background: var(--card); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="name">Meeting</h1>
+  <span id="state">Starting…</span>
+  <span id="clock"></span>
+  <button id="end" type="button">End meeting</button>
+</header>
+<div id="banner"></div>
+<main>
+  <section>
+    <h2>Notes</h2>
+    <div id="notes"><p class="empty">Your agent writes the notes here as the meeting goes.</p></div>
+  </section>
+  <section>
+    <h2>Listening</h2>
+    <div class="inputs" id="inputs"><span class="empty">Loading the speech model…</span></div>
+    <h2>Transcript</h2>
+    <div id="transcript"><p class="empty">A line appears at each pause in speech.</p></div>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  let ended = false, pressed = false, failures = 0, lastNotes = null, lastTranscript = null;
+
+  const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`(.+?)`/g, "<code>$1</code>");
+
+  function markdown(text) {
+    const out = [];
+    let list = false;
+    for (const raw of text.split("\n")) {
+      const line = raw.trimEnd();
+      const item = line.match(/^\s*[-*] (\[( |x|X)\] )?(.*)$/);
+      if (!item && list) { out.push("</ul>"); list = false; }
+      const head = line.match(/^(#{1,3}) (.*)$/);
+      if (head) out.push(`<h${head[1].length}>${inline(head[2])}</h${head[1].length}>`);
+      else if (item) {
+        if (!list) { out.push("<ul>"); list = true; }
+        const cls = item[1] ? (item[2] === " " ? ' class="task"' : ' class="task done"') : "";
+        out.push(`<li${cls}>${inline(item[3])}</li>`);
+      } else if (line) out.push(`<p>${inline(line)}</p>`);
+    }
+    if (list) out.push("</ul>");
+    return out.join("");
+  }
+
+  function ago(seconds) {
+    const s = Math.max(0, Math.floor(seconds));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  }
+
+  function heard(label, input, now) {
+    const mic = label === "You";
+    const levels = input.levels || [];
+    const flat = levels.length >= 6 && levels.every(p => p === 0);
+    if (mic && flat) return "no signal: check the microphone permission";
+    if (input.isSpeaking) return mic ? "hearing you" : "hearing the call";
+    if (input.heardAt == null) return flat ? "silent" : "no speech yet";
+    return `quiet for ${ago(now - input.heardAt)}`;
+  }
+
+  function meter(levels) {
+    const bars = (levels || []).slice(-16);
+    while (bars.length < 16) bars.unshift(0);
+    return bars.map(peak => {
+      const db = 20 * Math.log10(Math.max(peak, 0.000001));
+      const level = Math.min(1, Math.max(0, (db + 60) / 60));
+      return `<i class="${level > 0.05 ? "on" : ""}" style="height:${Math.max(3, Math.round(level * 22))}px"></i>`;
+    }).join("");
+  }
+
+  function showEnded(message) {
+    ended = true;
+    $("end").disabled = true;
+    $("state").textContent = "Ended";
+    $("banner").style.display = "block";
+    $("banner").textContent = message;
+  }
+
+  function render(data) {
+    const status = data.status || {};
+    document.title = `${data.name} · Meeting`;
+    $("name").textContent = data.name;
+    if (status.startedAt) $("clock").textContent = ago(data.now - status.startedAt);
+    if (status.state === "starting") $("state").textContent = "Loading the speech model…";
+    else if (status.state === "recording") $("state").textContent = "Recording";
+
+    const inputs = Object.entries(status.inputs || {});
+    if (inputs.length) {
+      $("inputs").innerHTML = inputs.map(([label, input]) =>
+        `<div class="input"><b>${esc(label)}</b><span class="meter">${meter(input.levels)}</span>` +
+        `<span class="heard">${esc(heard(label, input, data.now))}</span></div>`).join("");
+    }
+
+    const transcript = data.transcript.join("\n");
+    if (transcript !== lastTranscript) {
+      lastTranscript = transcript;
+      const box = $("transcript");
+      const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      box.innerHTML = data.transcript.length ? data.transcript.map(line => {
+        const m = line.match(/^\[(\d\d:\d\d:\d\d)\] ([^:]+): (.*)$/);
+        return m ? `<p><time>${m[1]}</time><span class="who">${esc(m[2])}</span>${esc(m[3])}</p>` : `<p>${esc(line)}</p>`;
+      }).join("") : '<p class="empty">A line appears at each pause in speech.</p>';
+      if (atBottom) box.scrollTop = box.scrollHeight;
+    }
+
+    if (data.notes !== lastNotes) {
+      lastNotes = data.notes;
+      $("notes").innerHTML = data.notes.trim() ? markdown(data.notes)
+        : '<p class="empty">Your agent writes the notes here as the meeting goes.</p>';
+    }
+
+    if (status.state === "ended") {
+      showEnded(`The meeting has ended. Your agent is writing the final notes in ${data.folder}.`);
+    }
+  }
+
+  async function tick() {
+    if (ended) return;
+    try {
+      const response = await fetch("state", { cache: "no-store" });
+      if (!response.ok) throw new Error(String(response.status));
+      failures = 0;
+      render(await response.json());
+    } catch {
+      failures += 1;
+      if (failures >= 4) showEnded(pressed ? "The meeting has ended. Your agent is finishing the notes."
+        : "The recorder has stopped. Your agent has the transcript and the notes.");
+    }
+    setTimeout(tick, 500);
+  }
+
+  $("end").addEventListener("click", async () => {
+    pressed = true;
+    $("end").disabled = true;
+    $("state").textContent = "Finishing the last words…";
+    try { await fetch("end", { method: "POST" }); } catch { $("end").disabled = false; }
+  });
+
+  tick();
+</script>
+</body>
+</html>

@@ -3,18 +3,12 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { MeetingInput, MeetingView } from '../types'
 
-// The meeting-notetaker skill's recorder (meeting.py) names the meeting it is
-// recording in ~/.meeting-notetaker.json and, in that meeting's folder, keeps
-// transcript.md, status.json (twice a second) and, written by Claude, notes.md.
-// This module reads those files and draws them; it writes one file, `.stop`,
-// which is how the recorder is told to finish.
 
 const PANE = 'meeting-notetaker'
 const TITLE = 'Meeting'
 const BARS = ' ▁▂▃▄▅▆▇█'
 const LINES_KEPT = 40
 const TAIL_BYTES = 12000
-// A recorder that has not reported for this long has stopped without saying so.
 const SILENT_AFTER_S = 6
 const END_PROMPT =
   'The person pressed End meeting in the meeting panel. The recorder is ' +
@@ -32,8 +26,6 @@ const NONE: MeetingView = {
   notes: '',
 }
 
-// Change the tag when MeetingView's fields change: a value an earlier version
-// stored outlives a reload and is then read as NONE.
 const view = atom({ plugin: 'meeting-notetaker', key: 'view' } as const, NONE, {
   shape: 'view-1',
 })
@@ -48,9 +40,6 @@ type Status = {
   >
 }
 
-// What the last tick read, so an unchanged file is not read again and an
-// unchanged view is not written again. A reload starts these over, which only
-// costs one read.
 let isPolling = false
 let lastJson = ''
 let openedFor = ''
@@ -61,7 +50,6 @@ async function readJson<T>($: EngineInterface, path: string): Promise<T | undefi
   try {
     return JSON.parse(await $.fs.read(path)) as T
   } catch {
-    // Missing, or caught mid-write: the next tick reads it.
     return undefined
   }
 }
@@ -76,7 +64,6 @@ async function readTranscript($: EngineInterface, folder: string): Promise<strin
     const offset = Math.max(0, size - TAIL_BYTES)
     const text = size === 0 ? '' : await $.fs.read(path, { offset, length: size - offset })
     const lines = text.split('\n').filter(line => line.trim() !== '')
-    // A tail that starts mid-file starts mid-line.
     if (offset > 0) lines.shift()
     transcript = { folder, size, lines: lines.slice(-LINES_KEPT) }
   } catch {
@@ -129,7 +116,6 @@ async function snapshot($: EngineInterface, home: string): Promise<MeetingView> 
     folder,
     name: folder.split('/').pop() ?? folder,
     startedAt: status?.startedAt ?? null,
-    // Only a running meeting carries the clock, so a finished one redraws nothing.
     now: isRunning ? now : null,
     inputs: isRunning ? inputs : [],
     lines: await readTranscript($, folder),
@@ -147,8 +133,6 @@ async function poll($: EngineInterface, home: string): Promise<void> {
       lastJson = json
       await update($, view, () => seen)
     }
-    // Open the panel once for each meeting as its recording starts. Unasked,
-    // a narrow terminal keeps it waiting until the person types /meeting.
     const isStarting = seen.state === 'starting' || seen.state === 'recording'
     if (isStarting && openedFor !== seen.folder) {
       openedFor = seen.folder
@@ -173,8 +157,6 @@ function ago(seconds: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
-// Loudness on a decibel scale, so quiet speech still moves the meter:
-// -60 dB and under is empty, 0 dB is full.
 function meter(levels: number[]): string {
   return levels
     .slice(-12)
@@ -191,7 +173,6 @@ function meter(levels: number[]): string {
 function heard(input: MeetingInput, now: number): string {
   const isMic = input.label === 'You'
   const isFlat = input.levels.length >= 6 && input.levels.every(peak => peak === 0)
-  // A microphone the system keeps from this app delivers exact silence.
   if (isMic && isFlat) return 'no signal: check microphone permission'
   if (input.isSpeaking) return isMic ? 'hearing you' : 'hearing the call'
   if (input.heardAt === null) return isFlat ? 'silent' : 'no speech yet'
@@ -207,7 +188,6 @@ export const register: Register = on => {
     })
     const home = await $.env.get('HOME')
     if (home !== undefined) {
-      // A tick that fails (a file vanished between two reads) is the next tick's to redo.
       $.clock.every(500, () => void poll($, home).catch(() => undefined))
     }
 
@@ -228,23 +208,19 @@ export const register: Register = on => {
     const now = v.now ?? 0
     const room = Math.max(3, Math.min(8, Math.floor((e.viewport?.rows ?? 30) / 4)))
     const isRunning = v.state === 'recording' || v.state === 'starting'
-    // Speech under way has no line yet: a line is written when the speaker pauses.
     const isHeard = v.state === 'recording' && v.inputs.some(input => input.isSpeaking)
 
     const end = async () => {
-      // Read the folder again: the one drawn may no longer be the meeting running.
       const home = await $.env.get('HOME')
       if (home === undefined) return
       const current = await readJson<{ folder?: string }>($, `${home}/.meeting-notetaker.json`)
       if (current?.folder === undefined) return
-      // The recorder ends on this file, and reads who asked from it.
       await $.fs.write(`${current.folder}/.stop`, 'panel')
       $.ui.toast('Ending the meeting. Claude will write up the notes.')
       const info = await $.session.info()
       if (info.state?.status === 'idle') {
         await $.prompt.submit({ text: END_PROMPT, consent: 'Pressed End meeting in the meeting panel' })
       } else {
-        // Claude is mid-turn, most likely waiting on the transcript: tell that turn.
         void $.prompt.submit({ text: END_PROMPT, wait: false })
       }
     }

@@ -8,12 +8,15 @@
 #   "PyAudioWPatch; sys_platform == 'win32'",
 # ]
 # ///
-"""Meeting recorder: setup | start | wait | stop. Transcribes on this computer; no audio is saved."""
 
 import argparse
+import collections
+import difflib
+import http.server
 import json
 import os
 import queue
+import secrets
 import shutil
 import subprocess
 import sys
@@ -22,6 +25,7 @@ import threading
 import time
 import urllib.request
 import wave
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +35,7 @@ MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 DEFAULT_DIR = Path.home() / "Documents" / "Meeting notes"
 STATE = Path.home() / ".meeting-notetaker.json"
 RATE = 16000
+PAGE = Path(__file__).parent / "page.html"
 
 
 def say(msg):
@@ -38,7 +43,6 @@ def say(msg):
 
 
 def fetch(url, name):
-    """Open a download as a file-like reader that reports progress on stderr."""
     r = urllib.request.urlopen(url)
     total, seen = int(r.headers.get("Content-Length", 0)), [0, -1]
 
@@ -80,7 +84,6 @@ def to_mono(data, dtype, channels, scale=1.0):
 
 
 def resampler(rate):
-    """Return a function that turns `rate` Hz chunks into 16 kHz chunks, keeping state between chunks."""
     import numpy as np
 
     if rate == RATE:
@@ -109,22 +112,20 @@ def read_wav(path, q, stop, fast):
         while not stop.is_set() and (data := w.readframes(rate // 10)):
             if width == 1:
                 x = to_mono(data, "u1", ch, 128) - 1
-            elif width == 3:  # 24-bit: widen each sample to 32 bits
+            elif width == 3:
                 b = np.zeros((len(data) // 3, 4), "u1")
                 b[:, 1:] = np.frombuffer(data, "u1").reshape(-1, 3)
                 x = to_mono(b.tobytes(), "<i4", ch, 2**31)
             else:
                 x = to_mono(data, {2: "<i2", 4: "<i4"}[width], ch, 2 ** (8 * width - 1))
-            q.put(("Them", fix(x)))
+            q.put(("Them", fix(x), None))
             n += len(data) // (width * ch)
             if not fast:
                 time.sleep(max(0, start + n / rate - time.time()))
-    q.put(("Them", None))
+    q.put(("Them", None, None))
 
 
 def open_devices(q):
-    """Start capture of the microphone ("You") and the call audio ("Them"), each one that opens. Returns a function that
-    stops them."""
     closers, inputs = [], []
 
     def opened(label, open_one):
@@ -140,8 +141,8 @@ def open_devices(q):
 
         def mic():
             s = sd.InputStream(
-                channels=1, dtype="float32", samplerate=RATE,
-                callback=lambda indata, frames, t, status: q.put(("You", indata[:, 0].copy())),
+                channels=1, dtype="float32", samplerate=RATE, blocksize=RATE // 10,
+                callback=lambda indata, frames, t, status: q.put(("You", indata[:, 0].copy(), time.time())),
             )
             s.start()
             return lambda: (s.stop(), s.close())
@@ -157,7 +158,7 @@ def open_devices(q):
                     dtype, scale = {16: "<i2", 32: "<i4"}[f.bits_per_sample], 2.0 ** (f.bits_per_sample - 1)
                 if f.sample_rate not in fix:
                     fix[f.sample_rate] = resampler(int(f.sample_rate))
-                q.put(("Them", fix[f.sample_rate](to_mono(b.data, dtype, f.num_channels, scale))))
+                q.put(("Them", fix[f.sample_rate](to_mono(b.data, dtype, f.num_channels, scale)), time.time()))
 
             tap = catap.record_system_audio(mono=True, on_buffer=on_buffer)
             tap.start()
@@ -177,7 +178,7 @@ def open_devices(q):
                 rate, ch = int(dev["defaultSampleRate"]), dev["maxInputChannels"]
 
                 def cb(in_data, frame_count, time_info, status, fix=resampler(rate)):
-                    q.put((label, fix(to_mono(in_data, "<i2", ch, 32768))))
+                    q.put((label, fix(to_mono(in_data, "<i2", ch, 32768)), time.time()))
                     return (in_data, pyaudio.paContinue)
 
                 s = p.open(format=pyaudio.paInt16, channels=ch, rate=rate, frames_per_buffer=1024,
@@ -198,13 +199,103 @@ def open_devices(q):
     def stop():
         for close in closers:
             close()
-        q.put(("You", None))
-        q.put(("Them", None))
+        q.put(("You", None, None))
+        q.put(("Them", None, None))
 
     return stop
 
 
+def words(text):
+    return ["".join(c for c in w.lower() if c.isalnum()) for w in text.split()]
+
+
+def without_echo(text, heard):
+    tokens, mine = text.split(), words(text)
+    heard = [w for w in heard if w]
+    if not heard or not tokens:
+        return text
+    blocks = [b for b in difflib.SequenceMatcher(None, mine, heard, autojunk=False).get_matching_blocks() if b.size]
+    same, longest = sum(b.size for b in blocks), max((b.size for b in blocks), default=0)
+    if longest >= min(3, len(tokens)) and (
+            same >= 0.6 * len(tokens) or (len(tokens) <= 8 and same >= 0.5 * len(tokens))):
+        return None
+    if longest < 5:
+        return text
+    echo = [False] * len(tokens)
+    for b in blocks:
+        if b.size >= 3:
+            echo[b.a:b.a + b.size] = [True] * b.size
+    kept, run = [], []
+    for token, is_echo in zip(tokens + [""], echo + [True]):
+        if not is_echo:
+            run.append(token)
+            continue
+        if len(run) >= 4:
+            kept.append(" ".join(run))
+        run = []
+    return " ... ".join(kept) or None
+
+
+def page_state(folder):
+    def read(name):
+        try:
+            return (folder / name).read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    try:
+        status = json.loads(read("status.json") or "{}")
+    except ValueError:
+        status = {}
+    return {"name": folder.name, "folder": str(folder.resolve()), "now": time.time(), "status": status,
+            "transcript": read("transcript.md").splitlines()[-60:], "notes": read("notes.md")}
+
+
+def serve(folder):
+    token, port = secrets.token_urlsafe(16), None
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def answer(self, code, body=b"", kind="text/plain; charset=utf-8"):
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def ours(self, name):
+            return (self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+                    and self.path == f"/{token}/{name}")
+
+        def do_GET(self):
+            if self.ours(""):
+                self.answer(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            elif self.ours("state"):
+                self.answer(200, json.dumps(page_state(folder)).encode(), "application/json")
+            else:
+                self.answer(404)
+
+        def do_POST(self):
+            if not self.ours("end"):
+                return self.answer(404)
+            stop_file = folder / ".stop"
+            if not stop_file.exists():
+                stop_file.write_text("page", encoding="utf-8")
+            self.answer(200, b"{}", "application/json")
+
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    except OSError:
+        return None
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{port}/{token}/"
+
+
 def record(folder, tools, file, fast):
+    page = serve(folder)
     import numpy as np
     import sherpa_onnx
 
@@ -218,8 +309,7 @@ def record(folder, tools, file, fast):
     vads, status_file, last_status = {}, folder / "status.json", 0.0
 
     def write_status(state, ended_by=None):
-        """Say how the recording stands, for the meeting panel: each input's recent loudness and last speech."""
-        doc = {"state": state, "at": time.time(), "startedAt": t0, "inputs": {
+        doc = {"state": state, "at": time.time(), "startedAt": t0, "page": page, "inputs": {
             label: {"levels": v["levels"], "isSpeaking": v["vad"].is_speech_detected(), "heardAt": v["heard"]}
             for label, v in vads.items()}}
         if ended_by:
@@ -228,7 +318,7 @@ def record(folder, tools, file, fast):
         part.write_text(json.dumps(doc), encoding="utf-8")
         part.replace(status_file)
 
-    write_status("starting")  # the speech model takes a few seconds to load; audio queues meanwhile
+    write_status("starting")
     m = tools / MODEL
     asr = sherpa_onnx.OfflineRecognizer.from_transducer(
         str(m / "encoder.int8.onnx"), str(m / "decoder.int8.onnx"), str(m / "joiner.int8.onnx"),
@@ -240,6 +330,37 @@ def record(folder, tools, file, fast):
     cfg.sample_rate = RATE
     win = cfg.silero_vad.window_size
     out = open(folder / "transcript.md", "a", encoding="utf-8")
+    held, heard = [], collections.deque()
+
+    def write(at, label, text):
+        out.write(f"[{at}] {label}: {text}\n")
+        out.flush()
+
+    def clock(v, n):
+        at = v["marks"][-1][1]
+        for end, t in reversed(v["marks"]):
+            if end < n:
+                break
+            at = t - (end - n) / RATE
+        return at
+
+    def stamp(t):
+        return datetime.fromtimestamp(t).strftime("%H:%M:%S")
+
+    def release(final=False):
+        them, now = vads.get("Them"), time.time()
+        while heard and heard[0][1] < now - 300:
+            heard.popleft()
+        while held:
+            start, end, text = held[0]
+            settled = them is None or "Them" not in labels or (q.empty() and now - them["at"] > 3) or (
+                them["at"] >= end + 1 and not them["vad"].is_speech_detected())
+            if not (final or settled or now >= end + 45):
+                break
+            held.pop(0)
+            text = without_echo(text, [w for s, e, ws in heard if e >= start - 5 and s <= end + 5 for w in ws])
+            if text:
+                write(stamp(start), "You", text)
 
     def drain(label):
         v = vads[label]
@@ -249,14 +370,16 @@ def record(folder, tools, file, fast):
             s.accept_waveform(RATE, seg.samples)
             asr.decode_stream(s)
             text = s.result.text.strip()
-            if text:
-                if file:
-                    sec = int(seg.start / RATE)
-                    at = f"{sec // 3600:02d}:{sec // 60 % 60:02d}:{sec % 60:02d}"
+            if text and file:
+                sec = int(seg.start / RATE)
+                write(f"{sec // 3600:02d}:{sec // 60 % 60:02d}:{sec % 60:02d}", label, text)
+            elif text:
+                start, end = clock(v, seg.start), clock(v, seg.start + len(seg.samples))
+                if label == "Them":
+                    heard.append((start, end, words(text)))
+                    write(stamp(start), label, text)
                 else:
-                    at = datetime.fromtimestamp(t0 + seg.start / RATE).strftime("%H:%M:%S")
-                out.write(f"[{at}] {label}: {text}\n")
-                out.flush()
+                    held.append((start, end, text))
             v["vad"].pop()
 
     stop_file, stopping, ended_by = folder / ".stop", False, "file" if file else "stop"
@@ -264,19 +387,21 @@ def record(folder, tools, file, fast):
         if not stopping and stop_file.exists():
             stopping = True
             close()
-        if time.time() - last_status >= 0.5:  # twice a second: close each input's loudness bucket and report
+        if time.time() - last_status >= 0.5:
             last_status = time.time()
             for v in vads.values():
                 v["levels"] = (v["levels"] + [round(v["peak"], 4)])[-16:]
                 v["peak"] = 0.0
             write_status("recording")
+        release()
         try:
-            label, x = q.get(timeout=0.2)
+            label, x, at = q.get(timeout=0.2)
         except queue.Empty:
             continue
-        if label not in vads:  # build the pause detector once per input, not once per audio chunk
+        if label not in vads:
             vads[label] = {"vad": sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=60),
-                           "buf": np.zeros(0, np.float32), "levels": [], "peak": 0.0, "heard": None}
+                           "buf": np.zeros(0, np.float32), "levels": [], "peak": 0.0, "heard": None,
+                           "n": 0, "at": 0.0, "marks": collections.deque([(0, t0)])}
         v = vads[label]
         if x is None:
             labels.discard(label)
@@ -285,6 +410,12 @@ def record(folder, tools, file, fast):
         else:
             if len(x):
                 v["peak"] = max(v["peak"], float(np.abs(x).max()))
+            v["n"] += len(x)
+            if at is not None:
+                v["at"] = at
+                v["marks"].append((v["n"], at))
+                while v["marks"][0][1] < at - 300:
+                    v["marks"].popleft()
             v["buf"] = np.concatenate([v["buf"], x])
             while len(v["buf"]) >= win:
                 v["vad"].accept_waveform(v["buf"][:win])
@@ -292,8 +423,9 @@ def record(folder, tools, file, fast):
             if v["vad"].is_speech_detected():
                 v["heard"] = time.time()
         drain(label)
+    release(final=True)
     out.close()
-    if stopping:  # the panel's End meeting button writes its name into the stop file
+    if stopping:
         ended_by = stop_file.read_text(encoding="utf-8").strip() or "stop"
     write_status("ended", ended_by)
     stop_file.unlink(missing_ok=True)
@@ -317,7 +449,7 @@ def alive(pid):
         return False
     except PermissionError:
         pass
-    try:  # a finished child that has not been reaped yet
+    try:
         return Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z"
     except OSError:
         return True
@@ -329,7 +461,7 @@ def state():
     return json.loads(STATE.read_text())
 
 
-def start(d, name, file, fast):
+def start(d, name, file, fast, show):
     tools = d / ".tools"
     if not (tools / MODEL / "tokens.txt").exists():
         sys.exit(f"Run setup first: uv run {Path(__file__).name} setup --dir \"{d}\"")
@@ -337,6 +469,7 @@ def start(d, name, file, fast):
     folder = d / f"{when:%Y-%m-%d %H%M} {name}".strip()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "transcript.md").touch()
+    (folder / "status.json").unlink(missing_ok=True)
     cmd = [sys.executable, str(Path(__file__).resolve()), "record", str(folder), str(tools)]
     if file:
         cmd += ["--file", str(Path(file).resolve())] + (["--fast"] if fast else [])
@@ -347,7 +480,19 @@ def start(d, name, file, fast):
     else:
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     STATE.write_text(json.dumps({"folder": str(folder), "pid": p.pid}))
+    page, deadline = None, time.time() + 30
+    while page is None and time.time() < deadline and alive(p.pid):
+        try:
+            page = json.loads((folder / "status.json").read_text(encoding="utf-8")).get("page")
+        except (OSError, ValueError):
+            pass
+        if page is None:
+            time.sleep(0.2)
     print(folder)
+    if page:
+        print(f"page: {page}")
+        if show:
+            webbrowser.open(page)
 
 
 def wait(since):
@@ -368,7 +513,8 @@ def wait(since):
             by = json.loads((Path(s["folder"]) / "status.json").read_text(encoding="utf-8")).get("endedBy")
         except (OSError, ValueError):
             by = None
-        why = "  (the recorder has ended" + (": the person pressed End meeting in the panel)" if by == "panel" else ")")
+        where = {"panel": " in the panel", "page": " on the meeting page"}.get(by)
+        why = "  (the recorder has ended" + (f": the person pressed End meeting{where})" if where else ")")
     print(f"next: {len(lines)}{why}")
 
 
@@ -384,7 +530,7 @@ def stop():
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description='Meeting recorder: setup | start | wait | stop. Transcribes on this computer; no audio is saved.')
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="download the speech model")
     p.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="notes folder")
@@ -393,6 +539,7 @@ def main():
     p.add_argument("--name", default="Meeting", help="meeting name")
     p.add_argument("--file", help="transcribe this WAV recording instead of the microphone and call audio")
     p.add_argument("--fast", action="store_true", help="with --file, go as fast as the computer can")
+    p.add_argument("--open", action="store_true", help="open the meeting page in the browser")
     p = sub.add_parser("wait", help="print new transcript lines (returns within a minute)")
     p.add_argument("--since", type=int, default=0, help="line to start from (the last 'next:' value)")
     sub.add_parser("stop", help="end the recording and print the meeting folder")
@@ -405,7 +552,7 @@ def main():
     if a.cmd == "setup":
         setup(a.dir.expanduser())
     elif a.cmd == "start":
-        start(a.dir.expanduser(), a.name, a.file, a.fast)
+        start(a.dir.expanduser(), a.name, a.file, a.fast, a.open)
     elif a.cmd == "wait":
         wait(a.since)
     elif a.cmd == "stop":

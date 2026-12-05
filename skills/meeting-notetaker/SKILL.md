@@ -44,8 +44,9 @@ Microphone and Screen & System Audio Recording.
 
 ## During the meeting
 
-1. `start --name "<meeting name>"` starts recording in the background and prints the meeting folder. Use the name
-   the person gives; with none, use "Meeting" and rename the folder at the end.
+1. `start --name "<meeting name>"` starts recording in the background and prints the meeting folder, then
+   `page: <address>`, the meeting page (below). Use the name the person gives; with none, use "Meeting" and rename the
+   folder at the end. Where there is no panel, add `--open`.
 2. Write `notes.md` in the meeting folder right away (the layout is below), with what the person already told you:
    the purpose, the agenda, who is coming.
 3. `wait --since 0` returns within a minute with the new transcript lines and a last line `next: <N>`.
@@ -56,8 +57,8 @@ Microphone and Screen & System Audio Recording.
    for me"), answer from the transcript and the notes, then go back to waiting.
 6. If several waits in a row bring nothing new for about five minutes, ask the person whether the meeting is over.
 
-If the last line says the recorder has ended before anyone ran `stop`, and does not name the panel, `recorder.log` in
-the meeting folder says why.
+If the last line says the recorder has ended before anyone ran `stop`, and does not name the panel or the page,
+`recorder.log` in the meeting folder says why.
 
 ### The panel
 
@@ -74,13 +75,27 @@ once that the panel is there and that `/meeting` shows it.
 - When the person presses End meeting, the recorder finishes its last words and ends. Your `wait` returns at once
   with `(the recorder has ended: the person pressed End meeting in the panel)`, and the panel sends you a message
   saying the same. Either one means the meeting is over: go to "After the meeting".
-- Where there is no panel (another coding app, or a session where the mod did not load), everything else works the
-  same, and the person ends the meeting by telling you.
+
+### The meeting page
+
+The meeting page shows the same things as the panel in the browser, in every coding app: the loudness of each input,
+whether speech is being heard, the transcript's last lines, your `notes.md`, and an End meeting button. It runs on
+this computer for as long as the recording does, and only this computer can open it.
+
+- Where there is no panel (another coding app, or a session where the mod did not load), start with `--open`, which
+  opens the page in the browser, and tell the person once that the page is open and they can end the meeting there or
+  by telling you. If it did not open, give them the address.
+- In Claude Code, mention the page only if the person asks for a bigger view; give them the address.
+- When the person presses End meeting on the page, your `wait` returns with `(the recorder has ended: the person
+  pressed End meeting on the meeting page)`: go to "After the meeting". No message comes from the page itself.
 
 ### Reading the transcript
 
 Each line is `[HH:MM:SS] You: ...` or `[HH:MM:SS] Them: ...`. "You" is the person's microphone; "Them" is everyone
-heard through the computer's audio, which is the rest of a call. In a room, everyone is "You". Work out who is
+heard through the computer's audio, which is the rest of a call. In a room, everyone is "You". When a call plays
+through the speakers the microphone hears it too: the recorder leaves out what the microphone only repeats from the
+call, so a "You" line is written a few seconds after it was said, and a short "You" line that slips through next to
+the same words from "Them" is still the call. The recorder does not tell voices apart. Work out who is
 speaking from the conversation (names said aloud, "thanks, Priya", who answers whom) and use names in the notes once
 they are clear. Speech recognition mishears names, products, and jargon: correct them from context and the agenda, and
 put `(?)` after a word you are guessing.
