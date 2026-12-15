@@ -159,10 +159,9 @@ than N identical passes:
 TWO HARD CONSTRAINTS, BOTH BINDING FROM THIS LINE: (1) SIMPLIFICATION IS THE GOAL OF THIS REVIEW. We
 are making this code simpler, not more defended; excess complexity is itself a defect you are hunting,
 and a fix that removes a mechanism beats one that adds it. The attached `complexity-budget.md` governs
-every finding you file — read it first. (2) Do NOT edit any file, and do NOT run any git command
-(`git diff`, `git status`, `git show`, `git log`, …) — git is banned absolutely in this repository, for
-reviewers too. There is no diff to review: read the files on disk as they are, from the paths below,
-with `sed -n` / `grep`.
+every finding you file — read it first. (2) Do NOT edit any file or run any mutating git command
+(`commit`, `checkout`, `reset`, `push`, `stash`). Read-only inspection (reading the files on disk
+from the paths below, plus read-only `git diff` / `git status` / `git log` where helpful) is allowed.
 (3) Do NOT connect to any database or live service, production included: a reviewer reads files on
 disk; the lead measures.
 
@@ -227,8 +226,8 @@ fixed and line citations that land on unrelated code — and if the artifact doe
 it reviewed, a stale finding is indistinguishable from a live one.
 
 So before writing the prompt, capture size + mtime for every file you are about to name, and put
-them in the prompt. Git is forbidden to agents in this repo, so mtime+size is the honest substitute —
-it is enough to detect "this file moved under the review".
+them in the prompt. Recording size + mtime (alongside HEAD/diff when relevant) is enough to detect
+"this file moved under the review".
 
 ```bash
 for f in /abs/path/a.py /abs/path/b.py; do
@@ -251,8 +250,8 @@ mcp__clink__clink(
               review and that file governs every finding you file. Then perform the external code
               review described in the review-prompt file: it states your review lens, the standing
               clauses, the files to review, and the required output
-              shape. Read the files yourself. Do NOT edit any files, and do NOT run any git
-              command — git is banned in this repository.",
+              shape. Read the files yourself. Do NOT edit any files or run any mutating git
+              commands.",
   absolute_file_paths = [
     "$CLAUDE_CONFIG_DIR/skills/codex-review/references/complexity-budget.md",
     "/abs/path/to/project/agent-work/<slug>/review-01.md",
