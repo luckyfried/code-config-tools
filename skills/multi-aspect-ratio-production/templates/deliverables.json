@@ -1,0 +1,11 @@
+{
+  "source": "master_uhd.mp4",
+  "encode": {"crf": 18, "preset": "medium"},
+  "outputs": [
+    {"name": "spot_16x9", "size": [1920, 1080], "mode": "center"},
+    {"name": "spot_9x16", "size": [1080, 1920], "mode": "path", "path_file": "tracked/master_uhd_9x16.path.json"},
+    {"name": "spot_1x1", "size": [1080, 1080], "mode": "subject", "subject": [1500, 500, 800, 1200], "margins": [0.08, 0.08, 0.08, 0.08], "on_infeasible": "fail"},
+    {"name": "spot_4x5", "size": [1080, 1350], "mode": "fit-blur", "blur": 30},
+    {"name": "endcard_9x16", "size": [1080, 1920], "mode": "master", "master": "endcard_9x16.mp4"}
+  ]
+}

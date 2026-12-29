@@ -1,0 +1,73 @@
+{
+  "camera": "Camera",
+  "subject": [
+    "bottle",
+    "cap",
+    "carton"
+  ],
+  "frames": [
+    1
+  ],
+  "ratios": [
+    {
+      "name": "16x9",
+      "size": [
+        1920,
+        1080
+      ],
+      "mode": "fit-subject",
+      "margins": [
+        0.3224,
+        0.11,
+        0.1,
+        0.11
+      ],
+      "dof": "keep-look"
+    },
+    {
+      "name": "9x16",
+      "size": [
+        1080,
+        1920
+      ],
+      "mode": "fit-subject",
+      "margins": [
+        0.0602,
+        0.2579,
+        0.0602,
+        0.4193
+      ],
+      "dof": "keep-look"
+    },
+    {
+      "name": "1x1",
+      "size": [
+        1080,
+        1080
+      ],
+      "mode": "fit-subject",
+      "margins": [
+        0.0797,
+        0.2889,
+        0.0797,
+        0.2028
+      ],
+      "dof": "keep-look"
+    },
+    {
+      "name": "4x5",
+      "size": [
+        1080,
+        1350
+      ],
+      "mode": "fit-subject",
+      "margins": [
+        0.0797,
+        0.2475,
+        0.0797,
+        0.1786
+      ],
+      "dof": "keep-look"
+    }
+  ]
+}

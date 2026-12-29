@@ -1,0 +1,25 @@
+{
+  "note": "Margins are fractions of the output frame, ordered left, top, right, bottom. 'action' holds anything that must be seen; 'graphics' holds text and logos.",
+  "profiles": {
+    "ebu-r95": {
+      "action": [0.035, 0.035, 0.035, 0.035],
+      "graphics": [0.05, 0.05, 0.05, 0.05],
+      "basis": "EBU R 95 v1.1. Written for 16:9 television; applying it to other ratios is a convention."
+    },
+    "smpte-st2046-1": {
+      "action": [0.035, 0.035, 0.035, 0.035],
+      "graphics": [0.05, 0.05, 0.05, 0.05],
+      "basis": "SMPTE ST 2046-1: safe action 93 per cent, safe title 90 per cent of width and height."
+    },
+    "social-feed-house": {
+      "action": [0.05, 0.05, 0.05, 0.05],
+      "graphics": [0.08, 0.08, 0.08, 0.08],
+      "basis": "House default for 1:1 and 4:5 feed video. Not a platform specification."
+    },
+    "vertical-social-house": {
+      "action": [0.06, 0.08, 0.06, 0.2],
+      "graphics": [0.06, 0.14, 0.06, 0.35],
+      "basis": "House planning default for full-screen vertical video with interface overlays. Not a platform specification: take current placement figures from the platform before delivery."
+    }
+  }
+}

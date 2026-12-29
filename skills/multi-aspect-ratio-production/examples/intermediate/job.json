@@ -1,0 +1,9 @@
+{
+  "source": "clip.mp4",
+  "outputs": [
+    {"name": "walk_16x9", "size": [1920, 1080], "mode": "center"},
+    {"name": "walk_9x16", "size": [1080, 1920], "mode": "path", "path_file": "tracked/clip_9x16.path.json"},
+    {"name": "walk_1x1", "size": [1080, 1080], "mode": "path", "path_file": "tracked/clip_1x1.path.json"},
+    {"name": "walk_4x5", "size": [1080, 1350], "mode": "path", "path_file": "tracked/clip_4x5.path.json"}
+  ]
+}
